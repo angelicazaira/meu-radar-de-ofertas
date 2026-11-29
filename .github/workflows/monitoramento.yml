@@ -6,23 +6,56 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: radar-de-ofertas
-  cancel-in-progress: false
-
 jobs:
-  monitoramento:
+  testar-navegador:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
-      - name: Carregar arquivos
-        uses: actions/checkout@v4
+      - name: Instalar Playwright
+        run: |
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
 
-      - name: Executar Radar de Ofertas
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_EMAIL: ${{ secrets.SUPABASE_EMAIL }}
-          SUPABASE_PASSWORD: ${{ secrets.SUPABASE_PASSWORD }}
-          SUPABASE_KEY: sb_publishable_88YGtHVCiwEyQF1Tg6-H7g_AWV7CG-9
-        run: python3 monitoramento.py
+      - name: Testar pagina da FARM
+        run: |
+          python3 - <<'PY'
+          import re
+          from playwright.sync_api import sync_playwright
+
+          url = (
+              "https://www.farmrio.com.br/"
+              "vestido-midi-estampado-flor-de-palma-"
+              "flor-de-palma_am-favo-372396-59462/p"
+          )
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              page = browser.new_page(locale="pt-BR")
+
+              resposta = page.goto(
+                  url,
+                  wait_until="domcontentloaded",
+                  timeout=60000
+              )
+
+              page.wait_for_timeout(8000)
+
+              texto = page.locator("body").inner_text(
+                  timeout=15000
+              )
+
+              print("HTTP:", resposta.status if resposta else "?")
+              print("URL final:", page.url)
+              print("Titulo:", page.title())
+
+              precos = re.findall(
+                  r"R\$\s*[\d.]+,\d{2}", texto
+              )
+
+              print("Valores encontrados:", precos)
+              print("Texto da pagina:")
+              print(texto[:10000])
+
+              browser.close()
+          PY
