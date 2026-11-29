@@ -2,23 +2,27 @@ import os
 import json
 import re
 import urllib.request
-import urllib.parse
 from decimal import Decimal
-from html.parser import HTMLParser
+from datetime import datetime, timezone
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright
 
 URL = os.environ["SUPABASE_URL"].rstrip("/")
 KEY = os.environ["SUPABASE_KEY"]
 
-def request(url, data=None, headers=None):
+def request(url, data=None, headers=None, method=None):
     req = urllib.request.Request(
         url,
-        data=json.dumps(data).encode() if data is not None else None,
-        headers=headers or {}
+        data=json.dumps(data).encode()
+        if data is not None else None,
+        headers=headers or {},
+        method=method
     )
-    with urllib.request.urlopen(req, timeout=25) as response:
-        return json.load(response)
+    with urllib.request.urlopen(req, timeout=30) as resposta:
+        conteudo = resposta.read()
+        return json.loads(conteudo) if conteudo else None
 
-session = request(
+sessao = request(
     URL + "/auth/v1/token?grant_type=password",
     {
         "email": os.environ["SUPABASE_EMAIL"],
@@ -32,128 +36,115 @@ session = request(
 
 headers = {
     "apikey": KEY,
-    "Authorization": "Bearer " + session["access_token"],
+    "Authorization": "Bearer " + sessao["access_token"],
     "Content-Type": "application/json"
 }
 
-def database(path, data=None):
+def database(path, data=None, method=None):
     return request(
         URL + "/rest/v1/" + path,
         data,
-        headers
+        headers,
+        method
     )
 
-class ProductParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.active = False
-        self.buffer = []
-        self.objects = []
+def agora():
+    return datetime.now(timezone.utc).isoformat()
 
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if tag == "script" and attrs.get("type") == "application/ld+json":
-            self.active = True
-            self.buffer = []
+def pesquisar_farm(browser, produto, link):
+    host = urlparse(link).hostname
 
-    def handle_data(self, data):
-        if self.active:
-            self.buffer.append(data)
+    if host not in ("farmrio.com.br", "www.farmrio.com.br"):
+        raise ValueError("Dominio nao suportado")
 
-    def handle_endtag(self, tag):
-        if tag == "script" and self.active:
-            self.active = False
-            try:
-                self.objects.append(json.loads("".join(self.buffer)))
-            except ValueError:
-                pass
+    page = browser.new_page(locale="pt-BR")
 
-def walk(obj):
-    if isinstance(obj, dict):
-        yield obj
-        for value in obj.values():
-            yield from walk(value)
-    elif isinstance(obj, list):
-        for value in obj:
-            yield from walk(value)
-
-def pesquisar(link):
-    host = urllib.parse.urlparse(link).hostname
-    permitidos = (
-        "farmrio.com.br",
-        "kabum.com.br",
-        "pichau.com.br",
-        "terabyteshop.com.br",
-        "mercadolivre.com.br",
-        "amazon.com.br",
-        "shopee.com.br"
-    )
-
-    if not host or not any(
-        host == d or host.endswith("." + d)
-        for d in permitidos
-    ):
-        raise ValueError("Loja ainda nao suportada")
-
-    req = urllib.request.Request(
-        link,
-        headers={"User-Agent": "MeuRadarDeOfertas/1.0"}
-    )
-
-    with urllib.request.urlopen(req, timeout=25) as response:
-        html = response.read(5000000).decode(
-            "utf-8", errors="replace"
+    try:
+        resposta = page.goto(
+            link,
+            wait_until="domcontentloaded",
+            timeout=60000
         )
 
-    parser = ProductParser()
-    parser.feed(html)
+        if not resposta or resposta.status != 200:
+            raise ValueError("Pagina indisponivel")
 
-    resultados = []
+        page.wait_for_timeout(8000)
 
-    for obj in walk(parser.objects):
-        tipo = obj.get("@type", "")
-        if tipo != "Product" and not (
-            isinstance(tipo, list) and "Product" in tipo
+        if urlparse(page.url).hostname not in (
+            "farmrio.com.br", "www.farmrio.com.br"
         ):
-            continue
+            raise ValueError("Redirecionamento inesperado")
 
-        ofertas = obj.get("offers", [])
-        if isinstance(ofertas, dict):
-            ofertas = [ofertas]
-
-        for oferta in ofertas:
-            if not isinstance(oferta, dict):
-                continue
-
-            if oferta.get("priceCurrency") != "BRL":
-                continue
-
-            try:
-                preco = Decimal(str(oferta["price"]))
-                if not preco.is_finite() or preco <= 0:
-                    continue
-            except Exception:
-                continue
-
-            estoque = str(
-                oferta.get("availability", "")
-            ).split("/")[-1]
-
-            resultados.append({
-                "preco": float(preco),
-                "disponivel": (
-                    True if estoque == "InStock"
-                    else False if estoque == "OutOfStock"
-                    else None
-                )
-            })
-
-    if len(resultados) != 1:
-        raise ValueError(
-            "Preco ausente ou ofertas ambiguas"
+        texto = page.locator("body").inner_text(
+            timeout=15000
         )
 
-    return resultados[0]
+        texto = texto.replace("\xa0", " ")
+
+        referencia = re.search(
+            r"ref\s+372396[_-]59462\b",
+            texto,
+            re.IGNORECASE
+        )
+
+        if not referencia:
+            raise ValueError("Referencia nao confirmada")
+
+        trecho = texto[referencia.end():]
+        linhas = [
+            linha.strip()
+            for linha in trecho.splitlines()
+            if linha.strip()
+        ]
+
+        if not linhas or (
+            "flor de palma" not in linhas[0].lower()
+        ):
+            raise ValueError("Produto nao confirmado")
+
+        precos = []
+
+        for linha in linhas[1:5]:
+            if re.fullmatch(
+                r"R\$\s*[\d.]+(?:,\d{2})?",
+                linha
+            ):
+                valor = linha.replace("R$", "").strip()
+                valor = valor.replace(".", "")
+                valor = valor.replace(",", ".")
+                precos.append(Decimal(valor))
+            else:
+                break
+
+        if not precos or len(precos) > 2:
+            raise ValueError("Preco ambiguo")
+
+        preco = min(precos)
+
+        if preco <= 0:
+            raise ValueError("Preco invalido")
+
+        disponivel = None
+
+        print("Referencia confirmada: 372396-59462")
+        print("Preco encontrado:", preco)
+        print("Tamanho desejado:", produto.get("tamanho"))
+        print("Estoque por tamanho: pendente de validacao")
+
+        return {
+            "preco": float(preco),
+            "disponivel": disponivel,
+            "confirmado": False,
+            "fonte": "FARM - Playwright",
+            "observacao": (
+                "Preco exibido na pagina. "
+                "Estoque GG, frete e cupons nao confirmados."
+            )
+        }
+
+    finally:
+        page.close()
 
 produtos = database(
     "produtos?select=*&status=eq.monitorando"
@@ -161,54 +152,87 @@ produtos = database(
 
 print("Produtos monitorados:", len(produtos))
 
-for produto in produtos:
-    lojas = database(
-        "lojas?select=*&ativo=eq.true&produto_id=eq."
-        + produto["id"]
-    )
+sucessos = 0
+falhas = 0
 
-    print("Produto:", produto["nome"])
+with sync_playwright() as p:
+    browser = p.chromium.launch(headless=True)
 
-    if not lojas:
-        print("Aguardando descoberta de anuncios")
-        continue
+    try:
+        for produto in produtos:
+            print("\nProduto:", produto["nome"])
 
-    for loja in lojas:
-        try:
-            resultado = pesquisar(loja["url"])
-
-            registro = {
-                "loja_id": loja["id"],
-                "preco": resultado["preco"],
-                "frete": None,
-                "desconto": 0,
-                "cupom_validado": False,
-                "disponivel": resultado["disponivel"]
-                    if not produto.get("tamanho")
-                    and not produto.get("cor")
-                    else None,
-                "confirmado": False,
-                "fonte": "Consulta automatica JSON-LD",
-                "observacao": (
-                    "Frete, variante e condicoes "
-                    "de compra nao confirmados"
-                )
-            }
-
-            database("historico_precos", registro)
-
-            print(
-                loja["nome"],
-                "- Preco encontrado:",
-                resultado["preco"]
+            lojas = database(
+                "lojas?select=*&ativo=eq.true&produto_id=eq."
+                + produto["id"]
             )
 
-        except Exception as erro:
-            print(
-                loja["nome"],
-                "- Consulta sem resultado:",
-                type(erro).__name__,
-str(erro) if isinstance(erro, ValueError) else ""
-            )
+            if not lojas:
+                print("Aguardando descoberta de anuncios")
+                continue
 
+            for loja in lojas:
+                try:
+                    host = urlparse(loja["url"]).hostname
+
+                    if host not in (
+                        "farmrio.com.br",
+                        "www.farmrio.com.br"
+                    ):
+                        print("Integracao ainda nao implementada")
+                        continue
+
+                    resultado = pesquisar_farm(
+                        browser,
+                        produto,
+                        loja["url"]
+                    )
+
+                    registro = {
+                        "loja_id": loja["id"],
+                        "preco": resultado["preco"],
+                        "frete": None,
+                        "desconto": 0,
+                        "cupom_validado": False,
+                        "disponivel": resultado["disponivel"],
+                        "confirmado": resultado["confirmado"],
+                        "fonte": resultado["fonte"],
+                        "observacao": resultado["observacao"]
+                    }
+
+                    database(
+                        "historico_precos",
+                        registro,
+                        "POST"
+                    )
+
+                    database(
+                        "produtos?id=eq." + produto["id"],
+                        {"ultima_consulta": agora()},
+                        "PATCH"
+                    )
+
+                    sucessos += 1
+
+                    print("Preco gravado com sucesso!")
+                    print("Meta:", produto["preco_alvo"])
+
+                except Exception as erro:
+                    falhas += 1
+                    print(
+                        "Falha na consulta:",
+                        type(erro).__name__
+                    )
+
+                    if isinstance(erro, ValueError):
+                        print(str(erro))
+
+    finally:
+        browser.close()
+
+print("\nConsultas gravadas:", sucessos)
+print("Falhas:", falhas)
 print("Monitoramento finalizado.")
+
+if falhas:
+    raise SystemExit(1)
