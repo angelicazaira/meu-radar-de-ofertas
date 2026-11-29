@@ -207,7 +207,8 @@ for produto in produtos:
             print(
                 loja["nome"],
                 "- Consulta sem resultado:",
-                type(erro).__name__
+                type(erro).__name__,
+str(erro) if isinstance(erro, ValueError) else ""
             )
 
 print("Monitoramento finalizado.")
