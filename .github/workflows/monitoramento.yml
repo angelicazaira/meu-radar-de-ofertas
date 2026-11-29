@@ -2,21 +2,59 @@ name: Radar de Ofertas
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '17 * * * *'
 
 permissions:
   contents: read
 
-concurrency:
-  group: radar-de-ofertas
-  cancel-in-progress: false
-
 jobs:
-  monitoramento:
+  testar-conexao:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
 
     steps:
-      - name: Testar funcionamento
-        run: echo "Radar de Ofertas funcionando!"
+      - name: Testar conexão com Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_EMAIL: ${{ secrets.SUPABASE_EMAIL }}
+          SUPABASE_PASSWORD: ${{ secrets.SUPABASE_PASSWORD }}
+          SUPABASE_KEY: sb_publishable_88YGtHVCiwEyQF1Tg6-H7g_AWV7CG-9
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          import urllib.request
+
+          url = os.environ["SUPABASE_URL"]
+          key = os.environ["SUPABASE_KEY"]
+
+          dados = json.dumps({
+              "email": os.environ["SUPABASE_EMAIL"],
+              "password": os.environ["SUPABASE_PASSWORD"]
+          }).encode()
+
+          req = urllib.request.Request(
+              url + "/auth/v1/token?grant_type=password",
+              data=dados,
+              headers={
+                  "apikey": key,
+                  "Content-Type": "application/json"
+              }
+          )
+
+          with urllib.request.urlopen(req) as resposta:
+              sessao = json.load(resposta)
+
+          req = urllib.request.Request(
+              url + "/rest/v1/produtos?select=id",
+              headers={
+                  "apikey": key,
+                  "Authorization": "Bearer " + sessao["access_token"]
+              }
+          )
+
+          with urllib.request.urlopen(req) as resposta:
+              produtos = json.load(resposta)
+
+          print("Conexão realizada com sucesso!")
+          print("Produtos cadastrados:", len(produtos))
+          PY
