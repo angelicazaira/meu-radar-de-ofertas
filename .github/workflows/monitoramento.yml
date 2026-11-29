@@ -1,0 +1,22 @@
+name: Radar de Ofertas
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: radar-de-ofertas
+  cancel-in-progress: false
+
+jobs:
+  monitoramento:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Testar funcionamento
+        run: echo "Radar de Ofertas funcionando!"
